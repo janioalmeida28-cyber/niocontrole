@@ -116,6 +116,13 @@
   .btn-out{width:100%;margin-top:14px;background:transparent;color:var(--y);border:1.5px solid var(--y)}
   .btn-out:active{background:rgba(255,196,0,.1)}
   .alert{padding:10px 12px;font-size:12.5px}
+  .mes{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:10px 0;border-top:1px solid var(--line)}
+  .mes:first-child{border-top:none;padding-top:0}
+  .mes .mn{font-weight:600;font-size:14px}.mes .mn span{color:var(--mut);font-weight:400;font-size:12px}
+  .mes .mk{font-family:'Barlow Condensed',sans-serif;font-size:22px;color:var(--y);text-align:right}
+  .mes .mb{grid-column:1/-1;height:6px;background:var(--card2);border-radius:3px;overflow:hidden}
+  .mes .mb i{display:block;height:100%;background:var(--y);border-radius:3px}
+  .mes .ms{grid-column:1/-1;font-size:12px;color:var(--mut)}
   .toast{position:fixed;left:50%;bottom:calc(86px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:var(--y);color:#000;font-weight:600;padding:10px 18px;border-radius:999px;opacity:0;transition:.25s;pointer-events:none;z-index:20;font-size:14px}
   .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
   .verdict{font-family:'Barlow Condensed',sans-serif;font-size:26px;color:var(--y);margin-top:12px}
@@ -214,6 +221,8 @@
       <div data-an-p="proj">
         <h2>Projeção de gastos</h2>
         <div class="kpis" id="proj"></div>
+        <h2>KM rodados por mês</h2>
+        <div class="card" id="meses"></div>
         <h2>Visão geral</h2>
         <div class="kpis" id="geral"></div>
       </div>
@@ -533,9 +542,53 @@
       <div class="kpi"><small class="ki">${ICO.money}Preço por litro</small><b>${brl(last.precoL)}</b><em>${esc(last.comb)}</em></div>`;
   }
 
+  const MESES = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+  const nomeMes = k => { const [y,m] = k.split('-'); const n = MESES.at(+m - 1); return n[0].toUpperCase() + n.slice(1) + '/' + y; };
+  // KM por mês: os km entre dois abastecimentos são divididos pelos dias do trecho
+  function kmMensal(list) {
+    const km = {}, gasto = {}, litros = {};
+    list.forEach(f => { const k = f.data.slice(0,7); gasto[k] = (gasto[k]||0) + f.valor; litros[k] = (litros[k]||0) + f.litros; });
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i-1], b = list[i], t = b.km - a.km, n = days(a.data, b.data);
+      if (t <= 0) continue;
+      if (n <= 0) { const k = b.data.slice(0,7); km[k] = (km[k]||0) + t; continue; }
+      const d = new Date(a.data + 'T12:00');
+      for (let j = 0; j < n; j++) { d.setDate(d.getDate() + 1); const k = toISO(d).slice(0,7); km[k] = (km[k]||0) + t / n; }
+    }
+    return { km, gasto, litros };
+  }
+  function mesAtual(list) {
+    if (list.length < 2) return null;
+    const m = kmMensal(list), hoje = today(), k = hoje.slice(0,7), last = list[list.length-1], kd = ritmo(list);
+    const reg = m.km[k] || 0;
+    // dias depois do último abastecimento que caem neste mês (o dia do abastecimento já está contado)
+    const vespera = toISO(new Date(+k.slice(0,4), +k.slice(5,7) - 1, 0, 12));
+    const ini = last.data >= k + '-01' ? last.data : vespera;
+    const est = last.data < hoje ? Math.max(0, kd * days(ini, hoje)) : 0;
+    const dia = +hoje.slice(8), diasMes = new Date(+k.slice(0,4), +k.slice(5,7), 0).getDate();
+    const total = reg + est;
+    return { k, reg, est, total, prev: Math.max(total, total / dia * diasMes), gasto: m.gasto[k] || 0, m };
+  }
+  function renderMeses(list) {
+    if (list.length < 2) { $('meses').innerHTML = `<div class="empty" style="padding:6px">O histórico mensal aparece a partir do segundo abastecimento.</div>`; return; }
+    const ma = mesAtual(list), m = ma.m, first = list[0].data.slice(0,7);
+    const keys = [...new Set([...Object.keys(m.km), ma.k])].sort().reverse().slice(0, 6);
+    const val = k => k === ma.k ? ma.total : (m.km[k] || 0);
+    const mx = Math.max(...keys.map(val), 1);
+    $('meses').innerHTML = keys.map(k => `<div class="mes">
+      <div class="mn">${nomeMes(k)}${k === ma.k ? ' <span>(até hoje)</span>' : k === first ? ` <span>(desde ${shortDate(list[0].data)})</span>` : ''}</div>
+      <div class="mk">${int(val(k))} km</div>
+      <div class="mb"><i style="width:${(val(k) / mx * 100).toFixed(1)}%"></i></div>
+      <div class="ms">${m.gasto[k] ? `${brl(m.gasto[k])} em combustível • ${num(m.litros[k],1)} L` : 'sem abastecimento no mês'}${k === ma.k && ma.est > 0.5 ? ` • ~${int(ma.est)} km estimados após o último abastecimento • previsão ~${int(ma.prev)} km` : ''}</div>
+    </div>`).join('');
+  }
+
   function renderProj(list, ov) {
     $('resumoProj').innerHTML = '';
-    if (!ov || list.length < 2) { $('proj').innerHTML = `<div class="kpi full"><div class="empty" style="padding:6px">A projeção aparece depois de dois tanques cheios.</div></div>`; return; }
+    renderMeses(list);
+    const ma = mesAtual(list);
+    const mesCard = ma ? `<div class="kpi full"><small class="ki">${ICO.road}KM rodados em ${MESES.at(+ma.k.slice(5,7) - 1)}</small><b>${int(ma.total)} km</b><em>${ma.est > 0.5 ? `${int(ma.reg)} km registrados + ~${int(ma.est)} km estimados até hoje • ` : ''}previsão de ~${int(ma.prev)} km no mês</em></div>` : '';
+    if (!ov || list.length < 2) { $('resumoProj').innerHTML = mesCard; $('proj').innerHTML = `<div class="kpi full"><div class="empty" style="padding:6px">A projeção aparece depois de dois tanques cheios.</div></div>`; return; }
     const first = list[0], last = list[list.length-1];
     const d = Math.max(1, days(first.data, last.data));
     const kmDia = (last.km - first.km) / d;
@@ -551,7 +604,7 @@
       <div class="kpi"><small>Rodagem</small><b>${int(kmDia)} <span style="font-size:16px">km/dia</span></b><em>≈ ${int(kmMes)} km/mês</em></div>
       <div class="kpi"><small>Próximo abastecimento</small><b>${shortDate(toISO(prox))}</b><em>${atraso > 0 ? `previsto há ${atraso} dia${atraso===1?'':'s'}` : atraso === 0 ? 'previsto para hoje' : `em ~${int(-atraso)} dia${atraso===-1?'':'s'}`} • perto de ${int(last.km + kmTanque)} km</em></div>
       <div class="kpi full"><small>Um tanque cheio rende em média</small><b>${int(kmTanque)} km</b><em>a cada ${num(diasTanque,0)} dias, aproximadamente</em></div>`;
-    $('resumoProj').innerHTML = `
+    $('resumoProj').innerHTML = mesCard + `
       <div class="kpi"><small class="ki">${ICO.money}Gasto por mês</small><b>${brl(gastoMes)}</b><em>estimado</em></div>
       <div class="kpi"><small class="ki">${ICO.cal}Próximo abastec.</small><b>${shortDate(toISO(prox))}</b><em>${atraso > 0 ? `previsto há ${atraso} dia${atraso===1?'':'s'}` : atraso === 0 ? 'previsto para hoje' : `em ~${int(-atraso)} dia${atraso===-1?'':'s'}`}</em></div>`;
   }
